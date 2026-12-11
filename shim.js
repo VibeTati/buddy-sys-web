@@ -16,8 +16,14 @@
       let { data: { session } } = await sb.auth.getSession();
       if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; session = r.data.session; }
       uid = session.user.id;
+      // remember on this device that it is a PRIME owner, so a slow or unreachable server doesn't drop it to LV.2
+      let oc = null; try { oc = JSON.parse(localStorage.getItem("bs_owner_cache") || "null"); } catch (e) {}
+      if (window.BUDDY_EDITION !== "friend" && oc && oc.u === uid && oc.o) (window.BUDDY_OWNERS = window.BUDDY_OWNERS || new Set()).add(uid);
       const ow = await sb.from("bs_meta").select("k,v").like("k", "owner%");
-      window.BUDDY_OWNERS = new Set((ow.data || []).map(r => r.v));
+      if (!ow.error) {
+        window.BUDDY_OWNERS = new Set((ow.data || []).map(r => r.v));
+        try { localStorage.setItem("bs_owner_cache", JSON.stringify({ u: uid, o: window.BUDDY_OWNERS.has(uid) })); } catch (e) {}
+      }
       await loadDeny();
       if (window.BUDDY_DENIED.has(uid)) status.error = "denied by PRIME";
       setInterval(loadDeny, 60000);
@@ -153,7 +159,7 @@
       if (window.BUDDY_EDITION === "friend") return false; await ready; if (!uid) return false;
       const { data, error } = await sb.rpc("claim_prime", { key: String(key || "").trim().toUpperCase() });
       if (error) { console.warn("claim_prime", error); return false; }
-      if (data === true) { (window.BUDDY_OWNERS = window.BUDDY_OWNERS || new Set()).add(uid); } return data === true;
+      if (data === true) { (window.BUDDY_OWNERS = window.BUDDY_OWNERS || new Set()).add(uid); try { localStorage.setItem("bs_owner_cache", JSON.stringify({ u: uid, o: true })); } catch (e) {} } return data === true;
     },
     ping: async () => { const t = performance.now(); try { const r = await fetch(C.url + "/rest/v1/bs_meta?select=k&limit=1", { headers: { apikey: C.key }, cache: "no-store" }); if (!r.ok && r.status >= 500) return null; return performance.now() - t; } catch (e) { return null; } }
   };
