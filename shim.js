@@ -31,13 +31,13 @@
       if (m.error) throw m.error;
       if (!m.data && window.BUDDY_EDITION !== "friend") { await sb.from("bs_meta").insert({ k: "owner", v: uid }); m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle(); }
       owner = m.data ? m.data.v : null;
-      status.state = "on"; status.error = "";
+      status.state = "on"; status.error = ""; try { sessionStorage.removeItem("bs_retry"); } catch (x) {}
       cache.set("feed", Object.assign(cache.get("feed") || {}, { owner: { id: owner } }));
       for (const c of subs.keys()) startColl(c);
       joinRoom();
       // keep "online" alive: re-announce every 30s, and rejoin if the room connection dropped
       setInterval(() => { if (roomCh && roomUp && presence) roomCh.track(presence); else if (roomCh && !roomUp) joinRoom(); }, 30000);
-    } catch (e) { fail(e); console.warn("supabase:", e); setTimeout(() => location.reload(), 30000); }
+    } catch (e) { fail(e); console.warn("supabase:", e); let n = 0; try { n = +sessionStorage.getItem("bs_retry") || 0; sessionStorage.setItem("bs_retry", n + 1); } catch (x) {} setTimeout(() => location.reload(), Math.min(30000 * 2 ** n, 600000)); }
   })();
 
   // PRIME's deny list (bs_meta rows "deny:<device id>" = name). Needs supabase/deny-delete.sql.
@@ -91,8 +91,8 @@
       cache.set(c, o); emit(c);
     }).subscribe(s => { if (s === "SUBSCRIBED") { status.state = "on"; load(c); } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") status.state = "connecting"; });
     chans.set(c, ch);
-    load(c); // don't wait on realtime: read straight away, then re-read every 20s in case live updates are blocked
-    setInterval(() => load(c), 20000);
+    load(c); // don't wait on realtime: read straight away, then re-read every 2 min in case live updates are blocked
+    setInterval(() => load(c), 120000); // live updates come over realtime; this slow re-read is only a safety net
   }
   function joinRoom() {
     if (roomCh) { try { sb.removeChannel(roomCh); } catch (e) {} }
@@ -118,15 +118,28 @@
   // the Android app shows up to everyone else as "Name (Mobile)" (names are capped at 16 characters)
   const MOBILE = !!window.AndroidNet;
   const tagName = h => { h = String(h || "YOU").replace(/ \(Mobile\)$/, ""); return h.slice(0, 7) + " (Mobile)"; };
+  // Disk I/O guard: never rewrite a doc that hasn't changed, and write each doc at most once every 4s
+  // (later changes in that window are folded into one write). Protects the server's disk budget from save loops.
+  const lastW = {}, lastT = {}, pendW = {}, pendT = {};
+  async function writeDoc(c, id, v) {
+    if (MOBILE && c === "msgs" && v && typeof v === "object") v = Object.assign({}, v, { h: tagName(v.h) });
+    await ready; if (!uid) throw new Error("offline");
+    const key = c + "/" + id, js = JSON.stringify(v);
+    if (lastW[key] === js && !pendT[key]) return;
+    const wait = (lastT[key] || 0) + 4000 - Date.now();
+    if (wait > 0) {
+      pendW[key] = v;
+      if (!pendT[key]) pendT[key] = setTimeout(() => { pendT[key] = null; const pv = pendW[key]; delete pendW[key]; writeDoc(c, id, pv).catch(e => console.warn("supabase write", e)); }, wait);
+      return;
+    }
+    lastT[key] = Date.now(); lastW[key] = js;
+    wseq[c] = (wseq[c] || 0) + 1;
+    const { error } = await sb.from("bs_docs").upsert({ coll: c, id, data: v, updated_at: new Date().toISOString() });
+    if (error) { lastW[key] = null; throw new Error(error.message); }
+    const o = cache.get(c) || {}; o[id] = v; cache.set(c, o); emit(c);
+  }
   const remoteDoc = (c, id) => ({
-    set: async v => {
-      if (MOBILE && c === "msgs" && v && typeof v === "object") v = Object.assign({}, v, { h: tagName(v.h) });
-      await ready; if (!uid) throw new Error("offline");
-      wseq[c] = (wseq[c] || 0) + 1;
-      const { error } = await sb.from("bs_docs").upsert({ coll: c, id, data: v, updated_at: new Date().toISOString() });
-      if (error) throw new Error(error.message);
-      const o = cache.get(c) || {}; o[id] = v; cache.set(c, o); emit(c);
-    },
+    set: v => writeDoc(c, id, v),
     get: async () => {
       await ready; const { data, error } = await sb.from("bs_docs").select("data").eq("coll", c).eq("id", id).maybeSingle();
       if (error) { const v = (cache.get(c) || {})[id]; return { exists: v != null, data: () => v, metadata: { fromCache: true } }; }
