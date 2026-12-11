@@ -1,0 +1,121 @@
+// BUDDY.SYS desktop: stands in for claude.ai's window.claude runtime, backed by Supabase.
+// Same API the widget already uses: use("db") / use("user") / use("room").
+(() => {
+  const C = window.BUDDY_SUPABASE || {};
+  const status = { state: "connecting", error: "" };
+  const sb = window.supabase.createClient(C.url, C.key, { auth: { persistSession: true, autoRefreshToken: true, storageKey: "buddysys.auth" } });
+  const REMOTE = new Set(["msgs", "dms"]);
+  let uid = null, owner = null, presence = null, roomCh = null, roomUp = false;
+  const subs = new Map(), cache = new Map(), chans = new Map(), peerCbs = new Set(), bcCbs = new Set();
+  const fail = e => { status.state = "off"; status.error = String((e && e.message) || e || "error").slice(0, 80); };
+  const snapOf = c => ({ metadata: { fromCache: status.state !== "on" }, docs: Object.entries(cache.get(c) || {}).map(([id, v]) => ({ id, data: () => v })) });
+  const emit = c => { for (const [cb] of subs.get(c) || []) try { cb(snapOf(c)); } catch (e) { console.error(e); } };
+
+  const ready = (async () => {
+    try {
+      let { data: { session } } = await sb.auth.getSession();
+      if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; session = r.data.session; }
+      uid = session.user.id;
+      const ow = await sb.from("bs_meta").select("k,v").like("k", "owner%");
+      window.BUDDY_OWNERS = new Set((ow.data || []).map(r => r.v));
+      let m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle();
+      if (m.error) throw m.error;
+      if (!m.data && window.BUDDY_EDITION !== "friend") { await sb.from("bs_meta").insert({ k: "owner", v: uid }); m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle(); }
+      owner = m.data ? m.data.v : null;
+      status.state = "on"; status.error = "";
+      cache.set("feed", Object.assign(cache.get("feed") || {}, { owner: { id: owner } }));
+      for (const c of subs.keys()) startColl(c);
+      joinRoom();
+      // keep "online" alive: re-announce every 30s, and rejoin if the room connection dropped
+      setInterval(() => { if (roomCh && roomUp && presence) roomCh.track(presence); else if (roomCh && !roomUp) joinRoom(); }, 30000);
+    } catch (e) { fail(e); console.warn("supabase:", e); setTimeout(() => location.reload(), 30000); }
+  })();
+
+  async function load(c) {
+    const { data, error } = await sb.from("bs_docs").select("id,data").eq("coll", c);
+    if (error) { fail(error); console.warn("supabase read", c, error); return; }
+    if (status.state !== "on") { status.state = "on"; status.error = ""; }
+    const o = {}; for (const r of data) o[r.id] = r.data; cache.set(c, o); emit(c);
+  }
+  function startColl(c) {
+    if (!uid || chans.has(c)) return;
+    if (c === "feed") { emit(c); return; }
+    if (!REMOTE.has(c)) return;
+    const ch = sb.channel("bs-" + c).on("postgres_changes", { event: "*", schema: "public", table: "bs_docs", filter: "coll=eq." + c }, p => {
+      const o = cache.get(c) || {}; const r = p.new && p.new.id ? p.new : null;
+      if (p.eventType === "DELETE") delete o[(p.old || {}).id]; else if (r) o[r.id] = r.data;
+      cache.set(c, o); emit(c);
+    }).subscribe(s => { if (s === "SUBSCRIBED") { status.state = "on"; load(c); } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") status.state = "connecting"; });
+    chans.set(c, ch);
+    load(c); // don't wait on realtime: read straight away, then re-read every 20s in case live updates are blocked
+    setInterval(() => load(c), 20000);
+  }
+  function joinRoom() {
+    if (roomCh) { try { sb.removeChannel(roomCh); } catch (e) {} }
+    roomUp = false;
+    roomCh = sb.channel("bs-room", { config: { presence: { key: uid } } });
+    // small encrypted messages between devices (e.g. iPhone asks the PC to search); payloads are sealed by the page
+    roomCh.on("broadcast", { event: "bs" }, m => { for (const cb of bcCbs) try { cb(m && m.payload); } catch (e) {} });
+    roomCh.on("presence", { event: "sync" }, () => {
+      const st = roomCh.presenceState(); const list = Object.keys(st).map(id => ({ id, presence: (st[id] && st[id][0]) || null }));
+      for (const cb of peerCbs) try { cb(list); } catch (e) {}
+    }).subscribe(s => { if (s === "SUBSCRIBED") { roomUp = true; if (presence) roomCh.track(presence); } else roomUp = false; });
+  }
+
+  // feed comes from this app's own main process; weather cities requested in wx/{self} go there too
+  if (window.BUDDY_FEED) {
+    const put = v => { if (!v) return; cache.set("feed", Object.assign(cache.get("feed") || {}, { live: v })); emit("feed"); };
+    BUDDY_FEED.get().then(put); BUDDY_FEED.onUpdate(put);
+  }
+  const localStore = p => ({
+    get: async () => { let v = null; try { v = JSON.parse(localStorage.getItem("bsys.doc." + p) || "null"); } catch (e) {} return { exists: !!v, data: () => v, metadata: { fromCache: false } }; },
+    set: async v => { localStorage.setItem("bsys.doc." + p, JSON.stringify(v)); if (p.startsWith("wx/") && window.BUDDY_FEED) BUDDY_FEED.cities(v && v.c); }
+  });
+  // the Android app shows up to everyone else as "Name (Mobile)" (names are capped at 16 characters)
+  const MOBILE = !!window.AndroidNet;
+  const tagName = h => { h = String(h || "YOU").replace(/ \(Mobile\)$/, ""); return h.slice(0, 7) + " (Mobile)"; };
+  const remoteDoc = (c, id) => ({
+    set: async v => {
+      if (MOBILE && c === "msgs" && v && typeof v === "object") v = Object.assign({}, v, { h: tagName(v.h) });
+      await ready; if (!uid) throw new Error("offline");
+      const { error } = await sb.from("bs_docs").upsert({ coll: c, id, data: v, updated_at: new Date().toISOString() });
+      if (error) throw new Error(error.message);
+      const o = cache.get(c) || {}; o[id] = v; cache.set(c, o); emit(c);
+    },
+    get: async () => {
+      await ready; const { data, error } = await sb.from("bs_docs").select("data").eq("coll", c).eq("id", id).maybeSingle();
+      if (error) { const v = (cache.get(c) || {})[id]; return { exists: v != null, data: () => v, metadata: { fromCache: true } }; }
+      return { exists: !!data, data: () => (data ? data.data : null), metadata: { fromCache: false } };
+    }
+  });
+  const db = {
+    doc: p => { const [c, id] = p.split("/"); return REMOTE.has(c) && id ? remoteDoc(c, id) : c === "feed" ? { get: async () => { const v = (cache.get("feed") || {})[id]; return { exists: v != null, data: () => v }; }, set: async () => {} } : localStore(p); },
+    collection: c => ({
+      doc: id => db.doc(c + "/" + id),
+      onSnapshot(cb, err) {
+        if (!subs.has(c)) subs.set(c, new Set()); const e = [cb, err]; subs.get(c).add(e);
+        if (cache.has(c)) setTimeout(() => cb(snapOf(c)), 0); startColl(c);
+        return () => subs.get(c).delete(e);
+      }
+    })
+  };
+  const user = { id: async () => { await ready; return uid; }, me: async () => { await ready; return { id: uid, name: "" }; }, isOwner: async () => { await ready; return window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid)); }, canEdit: async () => false, can: async () => null, profiles: async () => ({}) };
+  const room = { presence(p) { if (MOBILE && p && typeof p === "object") p = Object.assign({}, p, { h: tagName(p.h) }); presence = p; if (roomCh && roomUp) roomCh.track(p); }, onPeers(cb) { peerCbs.add(cb); },
+    send(p) { if (roomCh && roomUp) roomCh.send({ type: "broadcast", event: "bs", payload: p }); return !!(roomCh && roomUp); }, onMsg(cb) { bcCbs.add(cb); } };
+  window.claude = { use: async n => (n === "db" ? db : n === "user" ? user : n === "room" ? room : null) };
+
+  window.BUDDY_DESKTOP = {
+    get server() { return "supabase"; }, get id() { return uid || "--"; }, status,
+    setServer() {},
+    get edition() { return window.BUDDY_EDITION === "friend" ? "LITE" : "PRIME"; },
+    get isOwner() { return window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid)); },
+    // LITE never offers this; the server checks the key against its stored hash either way
+    claimPrime: async key => {
+      if (window.BUDDY_EDITION === "friend") return false; await ready; if (!uid) return false;
+      const { data, error } = await sb.rpc("claim_prime", { key: String(key || "").trim().toUpperCase() });
+      if (error) { console.warn("claim_prime", error); return false; }
+      if (data === true) { (window.BUDDY_OWNERS = window.BUDDY_OWNERS || new Set()).add(uid); } return data === true;
+    },
+    ping: async () => { const t = performance.now(); try { const r = await fetch(C.url + "/rest/v1/bs_meta?select=k&limit=1", { headers: { apikey: C.key }, cache: "no-store" }); if (!r.ok && r.status >= 500) return null; return performance.now() - t; } catch (e) { return null; } }
+  };
+})();
