@@ -48,6 +48,17 @@
   }
   const isOwn = () => window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid));
   const okId = id => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id) && id !== uid && !(window.BUDDY_OWNERS || new Set()).has(id);
+  // #help room: ask Claude through the "buddy-ai" Supabase Edge Function (it holds the API key and checks who may ask)
+  window.BUDDY_AI = async m => {
+    await ready; if (!uid) return { e: "net offline" };
+    const { data: { session } } = await sb.auth.getSession(); if (!session) return { e: "sign in first" };
+    try {
+      const r = await fetch(C.url + "/functions/v1/buddy-ai", { method: "POST", headers: { Authorization: "Bearer " + session.access_token, apikey: C.key, "Content-Type": "application/json" }, body: JSON.stringify({ m }), signal: AbortSignal.timeout(120000) });
+      if (r.status === 404) return { e: "the AI room isn't switched on yet (deploy buddy-ai in Supabase)" };
+      const j = await r.json().catch(() => ({}));
+      return j.ok ? { x: String(j.x || "") } : { e: String(j.e || "AI error " + r.status) };
+    } catch (e) { return { e: "AI unreachable" }; }
+  };
   window.BUDDY_ADMIN = {
     deny: async (id, name) => {
       await ready; if (!isOwn() || !okId(id)) return "not allowed";
