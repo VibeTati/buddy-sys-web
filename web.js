@@ -73,10 +73,14 @@ module.exports = { runFeed };
   window.BUDDY_SEARCH = {
     q: async q => { q = String(q || "");
       // first choice: Tati's PRIME PC searches for us (sealed both ways, nothing kept on the PC)
-      try { const pc = window.BUDDY_PCSEARCH ? await window.BUDDY_PCSEARCH(q) : null; if (pc && pc.length) return { ok: true, r: pc }; } catch (e) {}
+      let pc = null; try { pc = window.BUDDY_PCSEARCH ? await window.BUDDY_PCSEARCH(q) : null; } catch (e) {}
+      if (pc && Array.isArray(pc.r) && pc.r.length) return { ok: true, r: pc.r };
+      const why = { nopc: "PRIME PC is offline (open the newest BUDDY.SYS PRIME on your PC to search through it)",
+        locked: "PRIME hasn't let this device in yet (MENU › SETTINGS › chat lock on the PC)", timeout: "PRIME PC didn't answer in time",
+        net: "not connected to the net yet" }[pc && pc.why] || "";
       const r = await net({ a: "search", q });
       const g = { title: "▶ FULL WEB SEARCH // " + q.slice(0, 80), url: "https://www.google.com/search?q=" + encodeURIComponent(q), host: "google.com",
-        snip: "opens Google in your browser panel. copy any page's link there, come back and tap 📋 PASTE LINK to read it here" };
+        snip: (why ? "// " + why + ". " : "") + "opens Google in your browser panel. copy any page's link there, come back and tap 📋 PASTE LINK to read it here" };
       return r && r.ok ? { ok: true, r: [g, ...(r.r || [])] } : { ok: true, r: [g] }; },
     read: u => net({ a: "read", u: String(u || "") })
   };
