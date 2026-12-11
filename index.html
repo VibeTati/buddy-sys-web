@@ -264,8 +264,10 @@ body{background:
 .invp[hidden]{display:none}
 .ir{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed rgba(var(--cy-rgb),.15);font-size:13px;color:#fff}
 .ir img{width:26px;height:26px;object-fit:cover;border:1px solid rgba(var(--cy-rgb),.45)}
-.ir button{margin-left:auto;min-height:28px;font-size:11px;padding:0 8px;border-color:var(--mg);color:var(--mg);text-shadow:none}
+.ir button{margin-left:auto;white-space:nowrap;min-height:28px;font-size:11px;padding:0 8px;border-color:var(--mg);color:var(--mg);text-shadow:none}
 .ir button.in{border-color:#39ff88;color:#39ff88}
+.ir button.lkx{margin-left:0;border-color:#ff0a3c;color:#ff0a3c;padding:0 6px}
+.ir button.lkx:hover,.ir button.lkx:focus-visible{background:#ff0a3c;color:#fff}
 .ir button:hover,.ir button:focus-visible{background:var(--mg);color:var(--panel)}
 
 .fww{position:relative;margin-top:8px}
@@ -1253,6 +1255,7 @@ const LOCK=!!window.BUDDY_DESKTOP;
 const RK={},mdc={};let ringRaw={},myRing=null,lockBusy=false,lockAgain=false,lastMsgSnap=null,msgsHandler=null,lockT0=Date.now();const lockNoted=new Set();
 const ownersSet=()=>window.BUDDY_OWNERS instanceof Set?window.BUDDY_OWNERS:new Set();
 const isOwnerId=id=>ownersSet().has(id);
+const deniedMap=()=>window.BUDDY_DENIED instanceof Map?window.BUDDY_DENIED:new Map(),isDenied=id=>!!id&&id!==net.me&&!isOwnerId(id)&&deniedMap().has(id);
 function curVer(){const vs=Object.keys(RK);return vs.length?vs.reduce((a,b)=>+b>+a?b:a):null}
 function topVer(){let t=0;for(const o in ringRaw){if(!isOwnerId(o))continue;const w=(ringRaw[o]||{}).w||{};for(const u in w)for(const v in (w[u]||{}))if(+v>t)t=+v}return t?String(t):null}
 function lockState(){if(!LOCK)return "open";const c=curVer();if(!c)return "locked";const t=topVer();return t&&+t>+c?"locked":"ok"}
@@ -1271,13 +1274,13 @@ async function ownerRing(){
   if(fresh||(cv&&Object.values(acl).some(e=>!e[0]&&+e[1]>+cv))){const v=String(Date.now());RK[v]=await crypto.subtle.generateKey({name:"AES-GCM",length:256},true,["encrypt","decrypt"]);cv=v}
   if(!cv)return;
   const ok=new Set([net.me,...ownersSet()].filter(id=>people[id]&&people[id].k));
-  for(const u in acl)if(acl[u][0]&&people[u]&&people[u].k)ok.add(u);
+  for(const u in acl)if(acl[u][0]&&people[u]&&people[u].k&&!isDenied(u))ok.add(u);
   const vers=Object.keys(RK).sort((a,b)=>b-a).slice(0,5),nw={};
   for(const u of ok){nw[u]={};for(const v of vers){const old=(myRing.w[u]||{})[v];if(old){nw[u][v]=old;continue}const k=await keyFor(u);if(!k)continue;
     const iv=crypto.getRandomValues(new Uint8Array(12)),raw=await crypto.subtle.exportKey("raw",RK[v]);nw[u][v]={i:b64(iv),c:b64(await crypto.subtle.encrypt({name:"AES-GCM",iv},k,raw))}}}
   const changed=JSON.stringify(nw)!==JSON.stringify(myRing.w)||myRing.dirty;myRing.w=nw;myRing.dirty=false;
   if(changed)flushIcon();
-  for(const id in people){if(id===net.me||isOwnerId(id)||!people[id].k||acl[id]||lockNoted.has(id))continue;lockNoted.add(id);sys("🔒 "+pname(id)+" is waiting to be let into #neo-tokyo // MENU › SETTINGS › chat lock","net");toast("CHAT LOCK // "+pname(id)+" wants in")}
+  for(const id in people){if(id===net.me||isOwnerId(id)||!people[id].k||acl[id]||isDenied(id)||lockNoted.has(id))continue;lockNoted.add(id);sys("🔒 "+pname(id)+" is waiting to be let into #neo-tokyo // MENU › SETTINGS › chat lock","net");toast("CHAT LOCK // "+pname(id)+" wants in")}
   renderLock();
 }
 async function decryptPending(){
@@ -1299,13 +1302,17 @@ async function encSend(t){
   queue.push(m);net.msgs.push({n:st.me,x,t:m.t,me:true,a:st.icon});renderLog();flush();
 }
 function setAccess(id,on){if(!IS_OWNER||!myRing)return;myRing.ac={...myRing.ac,[id]:[on?1:0,Date.now()]};myRing.dirty=true;toast(on?"CHAT LOCK // "+pname(id)+" let in":"CHAT LOCK // "+pname(id)+" removed, new room key");lockSync()}
+let lkSure=null,lkSureT=0;
 function renderLock(){
   const row=$("lockRow");if(!row)return;row.hidden=!LOCK;if(!LOCK)return;
   const ls=lockState();$("lockV").textContent=IS_OWNER?"you hold the room key // let runners in":ls==="ok"?"🔒 encrypted // you're in":"🔒 waiting for PRIME to let you in";
   $("sLock").hidden=!IS_OWNER;try{$("cin").placeholder=ch==="net"&&ls!=="ok"?"🔒 locked // waiting for PRIME":$("cin").placeholder.replace(/^🔒 locked \/\/ waiting for PRIME$/,"message #neo-tokyo")}catch(e){}
-  const P=$("lockP");if(!IS_OWNER||P.hidden)return;const acl=aclMerged();
-  const ids=Object.keys(people).filter(id=>id!==net.me&&!isOwnerId(id)&&people[id].k);
-  P.innerHTML=`<p class="fsec">// chat lock: who can read #neo-tokyo</p>`+(ids.length?ids.map(id=>{const e=acl[id],inn=e&&e[0];return `<div class="ir"><img alt="" src="${avFor(people[id].a,id)||AVS[0]}"><span>${esc(pname(id))}<small style="display:block;opacity:.7">${inn?"let in":e?"removed":"waiting"}</small></span><button type="button" class="${inn?"in":""}" data-lk="${esc(id)}">${inn?"IN ✓ // REMOVE":"LET IN"}</button></div>`}).join(""):`<p class="fsec">nobody else has joined yet</p>`);
+  const P=$("lockP");if(!IS_OWNER||P.hidden)return;const acl=aclMerged(),adm=window.BUDDY_ADMIN,dm=deniedMap();
+  const ids=Object.keys(people).filter(id=>id!==net.me&&!isOwnerId(id)&&people[id].k&&!dm.has(id));
+  const tools=id=>adm?`<button type="button" class="lkx" data-lkd="${esc(id)}" title="block this device from asking again">DENY</button><button type="button" class="lkx" data-lkdel="${esc(id)}" title="delete this runner's profile and chats from the net">${lkSure===id?"SURE?":"DELETE"}</button>`:"";
+  P.innerHTML=`<p class="fsec">// chat lock: who can read #neo-tokyo</p>`+(ids.length?ids.map(id=>{const e=acl[id],inn=e&&e[0];return `<div class="ir"><img alt="" src="${avFor(people[id].a,id)||AVS[0]}"><span>${esc(pname(id))}<small style="display:block;opacity:.7">${inn?"let in":e?"removed":"waiting"}</small></span><button type="button" class="${inn?"in":""}" data-lk="${esc(id)}">${inn?"IN ✓ // REMOVE":"LET IN"}</button>${inn?"":tools(id)}</div>`}).join(""):`<p class="fsec">nobody is waiting</p>`)
+    +(adm&&dm.size?`<p class="fsec">// denied: can't join, chat or search</p>`+[...dm].map(([id,n])=>`<div class="ir"><span>${esc(n||"RUNNER-"+id.slice(0,4).toUpperCase())}<small style="display:block;opacity:.7">RUNNER-${esc(id.slice(0,4).toUpperCase())} // denied</small></span><button type="button" data-lku="${esc(id)}">UNDENY</button><button type="button" class="lkx" data-lkdel="${esc(id)}">${lkSure===id?"SURE?":"DELETE"}</button></div>`).join(""):"")
+    +(adm?`<p class="fsec" style="opacity:.7">DENY blocks that device for good. DELETE wipes their profile and chats; without DENY they come back if they open the app again.</p>`:"");
 }
 // ---- PC search relay: the iPhone/web app asks the owner's PC to search. Request and results are sealed with ECDH
 // between the two devices; the PC shows nothing and saves nothing (only runners PRIME let in, 20 a minute).
@@ -1326,6 +1333,7 @@ async function relayMsg(m){
   if(m.t==="sr"){const r=relayWait.get(m.id);if(r&&isOwnerId(m.fr)){relayWait.delete(m.id);r(d.denied?{why:"locked"}:{r:Array.isArray(d.r)?d.r.slice(0,15):[]})}return}
   if(m.t!=="sq"||!IS_OWNER||!window.BUDDY_WIN||!window.BUDDY_SEARCH)return;
   const acl=aclMerged(),seal=async o=>{const iv=crypto.getRandomValues(new Uint8Array(12));net.room.send({t:"sr",to:m.fr,fr:net.me,id:m.id,i:b64(iv),c:b64(await crypto.subtle.encrypt({name:"AES-GCM",iv},k,enc.encode(JSON.stringify(o))))})};
+  if(isDenied(m.fr))return seal({denied:1});
   if(!isOwnerId(m.fr)&&!(acl[m.fr]&&acl[m.fr][0])){if(!lockNoted.has("sq:"+m.fr)){lockNoted.add("sq:"+m.fr);toast("CHAT LOCK // "+pname(m.fr)+" wants to search through your PC: let them in first")}return seal({denied:1})}
   const now=Date.now();while(relayHits.length&&now-relayHits[0]>60000)relayHits.shift();if(relayHits.length>=20)return;relayHits.push(now);
   let r=[];try{const x=await BUDDY_SEARCH.q(String(d.q||"").slice(0,200));if(x&&x.ok&&Array.isArray(x.r))r=x.r.slice(0,15)}catch(e){}
@@ -1365,7 +1373,15 @@ function invite(id){if(!people[id]||id===net.me)return;if(!people[id].k)return s
 function kick(id){st.crew=(st.crew||[]).filter(x=>x!==id);st.kicked=[...new Set([...(st.kicked||[]),id])];save();sys(pname(id)+" removed from your #webcrawl","buddies");renderLog()}
 function renderInv(){const ids=Object.keys(people).filter(id=>id!==net.me);$("invP").innerHTML=`<p class="fsec">// invite people into #webcrawl</p>`+(ids.length?ids.map(id=>{const inn=(st.crew||[]).includes(id);return `<div class="ir"><img alt="" src="${avFor(people[id].a,id)||AVS[0]}"><span>${esc(pname(id))}</span><button type="button" class="${inn?"in":""}" data-inv="${esc(id)}">${inn?"IN ✓ // KICK":"+ INVITE"}</button></div>`}).join(""):`<p class="hint">${net.state==="on"?"nobody else on the net yet. share the widget first":"net offline"}</p>`)+`<button type="button" class="spawn" id="invX">DONE</button>`}
 $("sLock").onclick=()=>{const p=$("lockP");p.hidden=!p.hidden;$("sLock").setAttribute("aria-expanded",!p.hidden);renderLock()};
-$("lockP").addEventListener("click",e=>{const b=e.target.closest("[data-lk]");if(!b)return;const id=b.dataset.lk,acl=aclMerged();setAccess(id,!(acl[id]&&acl[id][0]));setTimeout(renderLock,50)});
+$("lockP").addEventListener("click",async e=>{const adm=window.BUDDY_ADMIN,b=e.target.closest("[data-lk],[data-lkd],[data-lkdel],[data-lku]");if(!b)return;
+  if(b.dataset.lk){const id=b.dataset.lk,acl=aclMerged();setAccess(id,!(acl[id]&&acl[id][0]));setTimeout(renderLock,50);return}
+  if(!adm)return;b.disabled=true;
+  if(b.dataset.lkd){const id=b.dataset.lkd,nm=pname(id),acl=aclMerged();const err=await adm.deny(id,nm);if(err){toast("DENY // "+err);renderLock();return}
+    if(acl[id]&&acl[id][0])setAccess(id,false);delete people[id];online.delete(id);toast("DENIED // "+nm+" can't come back from that device");render();renderNet();renderLock();return}
+  if(b.dataset.lku){const id=b.dataset.lku,err=await adm.undeny(id);toast(err?"UNDENY // "+err:"UNDENY // they can ask to join again");renderLock();return}
+  if(b.dataset.lkdel){const id=b.dataset.lkdel;if(lkSure!==id||Date.now()-lkSureT>6000){lkSure=id;lkSureT=Date.now();renderLock();return}
+    lkSure=null;const nm=(deniedMap().get(id))||pname(id),err=await adm.del(id);if(err&&!/^nothing deleted/.test(err)){toast("DELETE // "+err);renderLock();return}
+    delete people[id];online.delete(id);toast(err?"DELETE // "+err:"DELETED // "+nm+" wiped from the net");render();renderNet();renderLock()}});
 $("invB").onclick=()=>{const p=$("invP");p.hidden=!p.hidden;if(!p.hidden)renderInv()};
 $("invP").addEventListener("click",e=>{if(e.target.id==="invX"){$("invP").hidden=true;return}const b=e.target.closest("[data-inv]");if(!b)return;const id=b.dataset.inv;(st.crew||[]).includes(id)?kick(id):invite(id);renderInv()});
 async function dmSnap(snap){
@@ -1416,7 +1432,7 @@ $("log").addEventListener("keydown",e=>{const n=e.target.closest("[data-uid]");i
     clearTimeout(to);net.state="on";
     const fresh=!(snap.metadata&&snap.metadata.fromCache),all=[];let mineSeen=false;
     for(const d of snap.docs||[]){
-      const v=d.data()||{},list=Array.isArray(v.m)?v.m:[],me=d.id===net.me;
+      const v=d.data()||{},list=Array.isArray(v.m)?v.m:[],me=d.id===net.me;if(!me&&isDenied(d.id)){delete people[d.id];continue}
       if(LOCK&&isOwnerId(d.id))ringRaw[d.id]=v.r&&typeof v.r==="object"?v.r:null;
       if(me&&fresh){const srv=(LOCK?list.filter(m=>m&&typeof m.c==="string"):list),key=m=>m&&(m.i||String(m.t)+(m.x||"")),have=new Set(srv.map(key));net.mine=[...srv,...(net.mine||[]).filter(m=>m&&!have.has(key(m))&&(!LOCK||typeof m.c==="string"))].sort((a,b)=>(+a.t||0)-(+b.t||0)).slice(-40);if(LOCK&&net.mine.length!==list.slice(-40).length)setTimeout(()=>{try{flushIcon()}catch(e){}},500);mineSeen=true;net.myK=!!v.k;if((v.h!==st.me||v.a!==st.icon||JSON.stringify(v.p||{})!==JSON.stringify(st.patches||{})||JSON.stringify(v.e||{})!==JSON.stringify(st.emotes||{})||(v.tu||"")!==tuShared())&&net.myK)setTimeout(()=>{try{flushIcon()}catch(e){}},300)}
       const isNew=!people[d.id],pi=presInfo[d.id]||{};people[d.id]={h:pi.h||String(v.h||"anon").slice(0,16),a:pi.a!=null?pi.a:Number.isInteger(v.a)&&v.a>=0&&v.a<AVS.length?v.a:0,k:v.k&&typeof v.k==="object"?v.k:null,p:pi.p||(v.p&&typeof v.p==="object"?v.p:{}),e:pi.e||(v.e&&typeof v.e==="object"?v.e:{}),tu:pi.tu!=null?pi.tu:(typeof v.tu==="string"?v.tu.slice(0,70):"")};
@@ -1440,7 +1456,7 @@ $("log").addEventListener("keydown",e=>{const n=e.target.closest("[data-uid]");i
   loadKeys().then(()=>{register();
     db.collection("dms").onSnapshot(snap=>{dmSnap(snap)},()=>{});
   });
-  if(room){net.room=room;if(room.onMsg)room.onMsg(m=>{relayMsg(m).catch(()=>{})});try{room.presence(myGear());room.onPeers(ps=>{ps=Array.isArray(ps)?ps:[];srvSet.clear();for(const p of ps)for(const v of [p,p&&p.presence])if(v&&v.sv&&typeof v.id==="string")srvSet.add(v.id);net.peers=ps.length;online.clear();for(const p of ps){for(const v of [p,p&&p.presence,p&&p.state,p&&p.data])if(v&&typeof v.id==="string"){online.add(v.id);pex(v.id,v,true);if(v.id!==net.me&&typeof v.h==="string"&&v.h.trim()){presInfo[v.id]={h:v.h.slice(0,16),a:Number.isInteger(v.a)&&v.a>=0&&v.a<AVS.length?v.a:null,p:v.p&&typeof v.p==="object"?v.p:null,e:v.e&&typeof v.e==="object"?v.e:null,tu:typeof v.tu==="string"?v.tu.slice(0,70):null};const o=people[v.id]||{k:null};people[v.id]={...o,h:v.h.slice(0,16),a:Number.isInteger(v.a)&&v.a>=0&&v.a<AVS.length?v.a:(o.a||0),p:v.p&&typeof v.p==="object"?v.p:(o.p||{}),e:v.e&&typeof v.e==="object"?v.e:(o.e||{}),tu:typeof v.tu==="string"?v.tu.slice(0,70):(o.tu||"")}}}}renderNet();render()})}catch(e){}}
+  if(room){net.room=room;if(room.onMsg)room.onMsg(m=>{relayMsg(m).catch(()=>{})});try{room.presence(myGear());room.onPeers(ps=>{ps=Array.isArray(ps)?ps:[];srvSet.clear();for(const p of ps)for(const v of [p,p&&p.presence])if(v&&v.sv&&typeof v.id==="string")srvSet.add(v.id);net.peers=ps.length;online.clear();for(const p of ps){for(const v of [p,p&&p.presence,p&&p.state,p&&p.data])if(v&&typeof v.id==="string"&&!isDenied(v.id)){online.add(v.id);pex(v.id,v,true);if(v.id!==net.me&&typeof v.h==="string"&&v.h.trim()){presInfo[v.id]={h:v.h.slice(0,16),a:Number.isInteger(v.a)&&v.a>=0&&v.a<AVS.length?v.a:null,p:v.p&&typeof v.p==="object"?v.p:null,e:v.e&&typeof v.e==="object"?v.e:null,tu:typeof v.tu==="string"?v.tu.slice(0,70):null};const o=people[v.id]||{k:null};people[v.id]={...o,h:v.h.slice(0,16),a:Number.isInteger(v.a)&&v.a>=0&&v.a<AVS.length?v.a:(o.a||0),p:v.p&&typeof v.p==="object"?v.p:(o.p||{}),e:v.e&&typeof v.e==="object"?v.e:(o.e||{}),tu:typeof v.tu==="string"?v.tu.slice(0,70):(o.tu||"")}}}}renderNet();render()})}catch(e){}}
 })();
 renderChans();
 

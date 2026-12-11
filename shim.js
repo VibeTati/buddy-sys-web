@@ -18,6 +18,9 @@
       uid = session.user.id;
       const ow = await sb.from("bs_meta").select("k,v").like("k", "owner%");
       window.BUDDY_OWNERS = new Set((ow.data || []).map(r => r.v));
+      await loadDeny();
+      if (window.BUDDY_DENIED.has(uid)) status.error = "denied by PRIME";
+      setInterval(loadDeny, 60000);
       let m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle();
       if (m.error) throw m.error;
       if (!m.data && window.BUDDY_EDITION !== "friend") { await sb.from("bs_meta").insert({ k: "owner", v: uid }); m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle(); }
@@ -30,6 +33,36 @@
       setInterval(() => { if (roomCh && roomUp && presence) roomCh.track(presence); else if (roomCh && !roomUp) joinRoom(); }, 30000);
     } catch (e) { fail(e); console.warn("supabase:", e); setTimeout(() => location.reload(), 30000); }
   })();
+
+  // PRIME's deny list (bs_meta rows "deny:<device id>" = name). Needs supabase/deny-delete.sql.
+  window.BUDDY_DENIED = window.BUDDY_DENIED || new Map();
+  async function loadDeny() {
+    const r = await sb.from("bs_meta").select("k,v").like("k", "deny:%");
+    if (!r.error) window.BUDDY_DENIED = new Map((r.data || []).map(x => [x.k.slice(5), String(x.v || "").slice(0, 16)]));
+  }
+  const isOwn = () => window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid));
+  const okId = id => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id) && id !== uid && !(window.BUDDY_OWNERS || new Set()).has(id);
+  window.BUDDY_ADMIN = {
+    deny: async (id, name) => {
+      await ready; if (!isOwn() || !okId(id)) return "not allowed";
+      const r = await sb.from("bs_meta").insert({ k: "deny:" + id, v: String(name || "runner").slice(0, 16) });
+      if (r.error && r.error.code !== "23505") return /row-level|permission/i.test(r.error.message) ? "server not set up // run deny-delete.sql" : r.error.message;
+      window.BUDDY_DENIED.set(id, String(name || "runner").slice(0, 16)); return "";
+    },
+    undeny: async id => {
+      await ready; if (!isOwn() || !okId(id)) return "not allowed";
+      const r = await sb.from("bs_meta").delete().eq("k", "deny:" + id).select("k");
+      if (r.error) return r.error.message; if (!(r.data || []).length) return "server not set up // run deny-delete.sql";
+      window.BUDDY_DENIED.delete(id); return "";
+    },
+    del: async id => {
+      await ready; if (!isOwn() || !okId(id)) return "not allowed";
+      const r = await sb.from("bs_docs").delete().eq("id", id).select("coll");
+      if (r.error) return r.error.message;
+      for (const c of REMOTE) { const o = cache.get(c); if (o && o[id]) { delete o[id]; emit(c); } }
+      return (r.data || []).length ? "" : "nothing deleted // already gone, or run deny-delete.sql";
+    }
+  };
 
   const wseq = {};
   async function load(c) {
