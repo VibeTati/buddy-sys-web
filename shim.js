@@ -6,9 +6,9 @@
   const sb = window.supabase.createClient(C.url, C.key, { auth: { persistSession: true, autoRefreshToken: true, storageKey: "buddysys.auth" } });
   const REMOTE = new Set(["msgs", "dms"]);
   let uid = null, owner = null, presence = null, roomCh = null, roomUp = false;
-  const subs = new Map(), cache = new Map(), chans = new Map(), peerCbs = new Set(), bcCbs = new Set();
+  const subs = new Map(), cache = new Map(), chans = new Map(), peerCbs = new Set(), bcCbs = new Set(), loaded = new Set();
   const fail = e => { status.state = "off"; status.error = String((e && e.message) || e || "error").slice(0, 80); };
-  const snapOf = c => ({ metadata: { fromCache: status.state !== "on" }, docs: Object.entries(cache.get(c) || {}).map(([id, v]) => ({ id, data: () => v })) });
+  const snapOf = c => ({ metadata: { fromCache: status.state !== "on" || (REMOTE.has(c) && !loaded.has(c)) }, docs: Object.entries(cache.get(c) || {}).map(([id, v]) => ({ id, data: () => v })) });
   const emit = c => { for (const [cb] of subs.get(c) || []) try { cb(snapOf(c)); } catch (e) { console.error(e); } };
 
   const ready = (async () => {
@@ -31,11 +31,16 @@
     } catch (e) { fail(e); console.warn("supabase:", e); setTimeout(() => location.reload(), 30000); }
   })();
 
+  const wseq = {};
   async function load(c) {
+    const s0 = wseq[c] || 0;
     const { data, error } = await sb.from("bs_docs").select("id,data").eq("coll", c);
     if (error) { fail(error); console.warn("supabase read", c, error); return; }
     if (status.state !== "on") { status.state = "on"; status.error = ""; }
-    const o = {}; for (const r of data) o[r.id] = r.data; cache.set(c, o); emit(c);
+    const o = {}; for (const r of data) o[r.id] = r.data;
+    // we wrote our own doc while this read was in flight: keep our newer copy, not the stale one
+    if ((wseq[c] || 0) !== s0 && uid && (cache.get(c) || {})[uid]) o[uid] = cache.get(c)[uid];
+    cache.set(c, o); loaded.add(c); emit(c);
   }
   function startColl(c) {
     if (!uid || chans.has(c)) return;
@@ -78,6 +83,7 @@
     set: async v => {
       if (MOBILE && c === "msgs" && v && typeof v === "object") v = Object.assign({}, v, { h: tagName(v.h) });
       await ready; if (!uid) throw new Error("offline");
+      wseq[c] = (wseq[c] || 0) + 1;
       const { error } = await sb.from("bs_docs").upsert({ coll: c, id, data: v, updated_at: new Date().toISOString() });
       if (error) throw new Error(error.message);
       const o = cache.get(c) || {}; o[id] = v; cache.set(c, o); emit(c);
