@@ -42,9 +42,14 @@
 
   // PRIME's deny list (bs_meta rows "deny:<device id>" = name). Needs supabase/deny-delete.sql.
   window.BUDDY_DENIED = window.BUDDY_DENIED || new Map();
+  // DEFENDERS = AUTH LV.2 (bs_meta rows "defender:<device id>" = name). Only set server-side (SQL), never by an app:
+  // it's a rank shown on the profile, it gives no extra write rights (LV.1 and LV.2 can't change anything shared).
+  window.BUDDY_DEFENDERS = window.BUDDY_DEFENDERS || new Map();
   async function loadDeny() {
-    const r = await sb.from("bs_meta").select("k,v").like("k", "deny:%");
-    if (!r.error) window.BUDDY_DENIED = new Map((r.data || []).map(x => [x.k.slice(5), String(x.v || "").slice(0, 16)]));
+    const r = await sb.from("bs_meta").select("k,v").like("k", "de%");
+    if (r.error) return;
+    const rows = r.data || [], pick = p => new Map(rows.filter(x => x.k.startsWith(p)).map(x => [x.k.slice(p.length), String(x.v || "").slice(0, 16)]));
+    window.BUDDY_DENIED = pick("deny:"); window.BUDDY_DEFENDERS = pick("defender:");
   }
   const isOwn = () => window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid));
   const okId = id => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id) && id !== uid && !(window.BUDDY_OWNERS || new Set()).has(id);
@@ -81,9 +86,11 @@
     }
   };
 
-  const wseq = {};
+  const wseq = {}, live = new Set(), lastLoad = {}, nudgeT = {};
+  // another device just saved: re-read that collection now (debounced) instead of waiting for the safety-net poll
+  const nudge = c => { if (!REMOTE.has(c) || !uid) return; clearTimeout(nudgeT[c]); nudgeT[c] = setTimeout(() => load(c), 150); };
   async function load(c) {
-    const s0 = wseq[c] || 0;
+    const s0 = wseq[c] || 0; lastLoad[c] = Date.now();
     const { data, error } = await sb.from("bs_docs").select("id,data").eq("coll", c);
     if (error) { fail(error); console.warn("supabase read", c, error); return; }
     if (status.state !== "on") { status.state = "on"; status.error = ""; }
@@ -100,10 +107,11 @@
       const o = cache.get(c) || {}; const r = p.new && p.new.id ? p.new : null;
       if (p.eventType === "DELETE") delete o[(p.old || {}).id]; else if (r) o[r.id] = r.data;
       cache.set(c, o); emit(c);
-    }).subscribe(s => { if (s === "SUBSCRIBED") { status.state = "on"; load(c); } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") status.state = "connecting"; });
+    }).subscribe(s => { if (s === "SUBSCRIBED") { live.add(c); status.state = "on"; load(c); } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT" || s === "CLOSED") live.delete(c); });
     chans.set(c, ch);
-    load(c); // don't wait on realtime: read straight away, then re-read every 2 min in case live updates are blocked
-    setInterval(() => load(c), 120000); // live updates come over realtime; this slow re-read is only a safety net
+    load(c); // don't wait on realtime: read straight away
+    // safety net: every 2 min while live updates work, every 15s while they're blocked (saves also nudge over the room)
+    setInterval(() => { if (Date.now() - (lastLoad[c] || 0) >= (live.has(c) ? 120000 : 15000) - 500) load(c); }, 15000);
   }
   function joinRoom() {
     if (roomCh) { try { sb.removeChannel(roomCh); } catch (e) {} }
@@ -111,7 +119,7 @@
     // private channel: the server only lets signed-in devices PRIME hasn't denied join, listen or send (supabase/private-room.sql)
     roomCh = sb.channel("bs-room", { config: { private: true, presence: { key: uid } } });
     // small encrypted messages between devices (e.g. iPhone asks the PC to search); payloads are sealed by the page
-    roomCh.on("broadcast", { event: "bs" }, m => { for (const cb of bcCbs) try { cb(m && m.payload); } catch (e) {} });
+    roomCh.on("broadcast", { event: "bs" }, m => { const p = m && m.payload; if (p && typeof p.bsPing === "string") { nudge(p.bsPing); return; } for (const cb of bcCbs) try { cb(p); } catch (e) {} });
     roomCh.on("presence", { event: "sync" }, () => {
       const st = roomCh.presenceState(); const list = Object.keys(st).map(id => ({ id, presence: (st[id] && st[id][0]) || null }));
       for (const cb of peerCbs) try { cb(list); } catch (e) {}
@@ -130,7 +138,7 @@
   // the Android app shows up to everyone else as "Name (Mobile)" (names are capped at 16 characters)
   const MOBILE = !!window.AndroidNet;
   const tagName = h => { h = String(h || "YOU").replace(/ \(Mobile\)$/, ""); return h.slice(0, 7) + " (Mobile)"; };
-  // Disk I/O guard: never rewrite a doc that hasn't changed, and write each doc at most once every 4s
+  // Disk I/O guard: never rewrite a doc that hasn't changed, and write each doc at most once every 2.1s (the server allows one per 2s)
   // (later changes in that window are folded into one write). Protects the server's disk budget from save loops.
   const lastW = {}, lastT = {}, pendW = {}, pendT = {};
   async function writeDoc(c, id, v) {
@@ -138,7 +146,7 @@
     await ready; if (!uid) throw new Error("offline");
     const key = c + "/" + id, js = JSON.stringify(v);
     if (lastW[key] === js && !pendT[key]) return;
-    const wait = (lastT[key] || 0) + 4000 - Date.now();
+    const wait = (lastT[key] || 0) + 2100 - Date.now();
     if (wait > 0) {
       pendW[key] = v;
       if (!pendT[key]) pendT[key] = setTimeout(() => { pendT[key] = null; const pv = pendW[key]; delete pendW[key]; writeDoc(c, id, pv).catch(e => console.warn("supabase write", e)); }, wait);
@@ -149,6 +157,7 @@
     const { error } = await sb.from("bs_docs").upsert({ coll: c, id, data: v, updated_at: new Date().toISOString() });
     if (error) { lastW[key] = null; throw new Error(error.message); }
     const o = cache.get(c) || {}; o[id] = v; cache.set(c, o); emit(c);
+    if (REMOTE.has(c) && roomCh && roomUp) try { roomCh.send({ type: "broadcast", event: "bs", payload: { bsPing: c } }); } catch (e) {}
   }
   const remoteDoc = (c, id) => ({
     set: v => writeDoc(c, id, v),
@@ -179,6 +188,7 @@
     setServer() {},
     get edition() { return window.BUDDY_EDITION === "friend" ? "LITE" : "PRIME"; },
     get isOwner() { return window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid)); },
+    get isDefender() { return !!uid && (window.BUDDY_DEFENDERS || new Map()).has(uid); },
     // LITE never offers this; the server checks the key against its stored hash either way
     claimPrime: async key => {
       if (window.BUDDY_EDITION === "friend") return false; await ready; if (!uid) return false;
