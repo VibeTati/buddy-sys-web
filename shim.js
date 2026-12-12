@@ -108,7 +108,8 @@
   function joinRoom() {
     if (roomCh) { try { sb.removeChannel(roomCh); } catch (e) {} }
     roomUp = false;
-    roomCh = sb.channel("bs-room", { config: { presence: { key: uid } } });
+    // private channel: the server only lets signed-in devices PRIME hasn't denied join, listen or send (supabase/private-room.sql)
+    roomCh = sb.channel("bs-room", { config: { private: true, presence: { key: uid } } });
     // small encrypted messages between devices (e.g. iPhone asks the PC to search); payloads are sealed by the page
     roomCh.on("broadcast", { event: "bs" }, m => { for (const cb of bcCbs) try { cb(m && m.payload); } catch (e) {} });
     roomCh.on("presence", { event: "sync" }, () => {
