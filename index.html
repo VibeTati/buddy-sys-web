@@ -1892,8 +1892,38 @@ body.tiny .w{min-height:0!important;border-radius:14px!important;border:2px soli
 /* iPhone notch + home bar */
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)!important}
 .w:not(.pc){min-height:calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important}
+@supports (height:100dvh){.w:not(.pc){min-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important}}
 input,textarea{font-size:16px!important}
 #wcF{flex-wrap:wrap!important}#wcPaste{flex:1 1 100%!important;margin-top:6px!important}
+/* fullscreen setting: keep clear of the notch and home bar too */
+body.full{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)!important}
+body.full .w,body.full .w.pc{width:auto!important;min-height:calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important}
+body.full .w.pc{height:calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important}
+@supports (height:100dvh){body.full .w,body.full .w.pc{min-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important}
+  body.full .w.pc{height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important}}
+/* phones and tablets: thumb-sized targets, no double-tap zoom, no grey tap flash */
+@media (pointer:coarse){
+  html{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  .bar .fsb{position:relative}
+  .bar .fsb::before{content:"";position:absolute;inset:-6px -8px}
+  #stB::before,#node::before,#mood::before,.dms .pill .xc::before{content:"";position:absolute;inset:-7px -4px}
+  #stB,#node,#mood,.dms .pill .xc{position:relative}
+  .cf .stkb,.cf .sendb{min-height:40px!important;padding:6px 12px!important;font-size:13px!important}
+  .cf .stkb{min-width:42px}
+  .tg{min-height:38px!important;width:58px!important}
+  /* RAMEN RUSH on the phone: fills the free space under MENU / CHAT / + FRIEND (PC layout already has it) */
+  .w:not(.pc) .main{display:flex;flex-direction:column}
+  body:not(.tiny) .w:not(.pc) .ads{display:block;position:relative;flex:1 1 0;min-height:130px;margin-top:12px;overflow:hidden;border-radius:10px}
+  .w:not(.pc) .ads canvas.rr{display:block;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;cursor:pointer;background:radial-gradient(ellipse at 50% 120%,rgba(var(--mg-rgb),.18),transparent 70%),rgba(0,0,0,.45);border:2px solid var(--hot-cy);border-radius:10px;box-shadow:var(--gl-cy);box-sizing:border-box}
+}
+/* one-time "Add to Home Screen" hint (web_ios.js, iPhone Safari only) */
+body>#a2hs{display:block!important;position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:9500;max-width:420px;margin:0 auto;padding:12px 14px 12px;background:rgba(10,6,20,.97);
+  border:2px solid var(--hot-mg,var(--mg));border-radius:12px;box-shadow:var(--gl-mg,0 0 14px var(--mg));color:var(--cy);font:13px/1.45 "Share Tech Mono",ui-monospace,monospace}
+#a2hs b{display:block;font:700 15px/1.2 "Chakra Petch",sans-serif;letter-spacing:.06em;color:var(--mg);text-shadow:0 0 8px var(--mg);margin-bottom:6px}
+#a2hs p{margin:0 0 10px}
+#a2hs button{all:unset;box-sizing:border-box;display:block;width:100%;min-height:44px;text-align:center;font:700 15px/44px "Chakra Petch",sans-serif;letter-spacing:.08em;color:var(--cy);border:2px solid var(--hot-cy,var(--cy));border-radius:9px;box-shadow:var(--gl-cy,0 0 10px var(--cy));cursor:pointer}
+#a2hs::after{content:"";position:absolute;left:50%;bottom:-9px;width:14px;height:14px;margin-left:-7px;background:rgba(10,6,20,.97);border-right:2px solid var(--hot-mg,var(--mg));border-bottom:2px solid var(--hot-mg,var(--mg));transform:rotate(45deg)}
 </style>
+<script src="ios.js"></script>
 </body>
 </html>
