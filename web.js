@@ -35,7 +35,7 @@ async function runFeed(extra = []) {
       const g = (await get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + encodeURIComponent(q))).results;
       if (!g || !g.length) { out.weather.push({ q: q.toLowerCase(), missing: true }); continue; }
       const w = await get(`https://api.open-meteo.com/v1/forecast?latitude=${g[0].latitude}&longitude=${g[0].longitude}&current=temperature_2m,weather_code,is_day,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`);
-      out.weather.push({ q: q.toLowerCase(), name: g[0].name, cc: g[0].country_code || "", t: w.current.temperature_2m, code: w.current.weather_code, day: w.current.is_day ?? 1, wind: w.current.wind_speed_10m, hi: w.daily.temperature_2m_max[0], lo: w.daily.temperature_2m_min[0] });
+      out.weather.push({ q: q.toLowerCase(), name: g[0].name, cc: g[0].country_code || "", t: w.current.temperature_2m, code: w.current.weather_code, day: w.current.is_day ?? 1, wind: w.current.wind_speed_10m, hi: w.daily.temperature_2m_max[0], lo: w.daily.temperature_2m_min[0], la: g[0].latitude, ln: g[0].longitude });
     } catch (e) { out.errors.push("weather " + q + ": " + e.message); }
   }
   return out;
