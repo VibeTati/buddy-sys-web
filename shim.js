@@ -27,9 +27,10 @@
       await loadDeny();
       if (window.BUDDY_DENIED.has(uid)) status.error = "denied by PRIME";
       setInterval(loadDeny, 60000);
+      await checkGate();
       let m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle();
       if (m.error) throw m.error;
-      if (!m.data && window.BUDDY_EDITION !== "friend") { await sb.from("bs_meta").insert({ k: "owner", v: uid }); m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle(); }
+      if (!m.data && !window.BUDDY_EDITION) { await sb.from("bs_meta").insert({ k: "owner", v: uid }); m = await sb.from("bs_meta").select("v").eq("k", "owner").maybeSingle(); }
       owner = m.data ? m.data.v : null;
       status.state = "on"; status.error = ""; try { sessionStorage.removeItem("bs_retry"); } catch (x) {}
       cache.set("feed", Object.assign(cache.get("feed") || {}, { owner: { id: owner } }));
@@ -48,8 +49,27 @@
   async function loadDeny() {
     const r = await sb.from("bs_meta").select("k,v").like("k", "de%");
     if (r.error) return;
+    if (C.live) { // host servers: the host may enter their key, or add a second device, after people have already joined
+      const o = await sb.from("bs_meta").select("v").like("k", "owner:%"), was = window.BUDDY_OWNERS || new Set();
+      if (!o.error && (o.data.length !== was.size || o.data.some(x => !was.has(x.v)))) { window.BUDDY_OWNERS = new Set(o.data.map(x => x.v)); for (const c of loaded) load(c); if (!roomUp && roomCh) joinRoom(); }
+    }
     const rows = r.data || [], pick = p => new Map(rows.filter(x => x.k.startsWith(p)).map(x => [x.k.slice(p.length), String(x.v || "").slice(0, 16)]));
     window.BUDDY_DENIED = pick("deny:"); window.BUDDY_DEFENDERS = pick("defender:");
+  }
+  // WAITING ROOM: has PRIME let this device in? Only the server can say, because a waiting device can't read anyone's rows.
+  // "in" | "wait" | "denied" | "" = not known yet | "old" = server without supabase/waiting-room.sql (the page goes by the chat lock)
+  let gate = "";
+  async function checkGate() {
+    const was = gate;
+    try {
+      const r = await sb.rpc("bs_let_in");
+      if (!r.error) gate = r.data === true ? "in" : window.BUDDY_DENIED.has(uid) ? "denied" : "wait";
+      else if (r.error.code === "PGRST202") gate = "old";
+    } catch (e) {}
+    const out = gate === "wait" || gate === "denied";
+    if (out && (was === "in" || was === "old")) { location.reload(); return; } // removed: drop everything already on screen
+    if (gate === "in" && (was === "wait" || was === "denied")) { loadDeny(); for (const c of loaded) load(c); joinRoom(); }
+    setTimeout(checkGate, out || !gate ? 8000 : 60000);
   }
   const isOwn = () => window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid));
   const okId = id => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id) && id !== uid && !(window.BUDDY_OWNERS || new Set()).has(id);
@@ -88,7 +108,7 @@
 
   const wseq = {}, live = new Set(), lastLoad = {}, nudgeT = {};
   // another device just saved: re-read that collection now (debounced) instead of waiting for the safety-net poll
-  const nudge = c => { if (!REMOTE.has(c) || !uid) return; clearTimeout(nudgeT[c]); nudgeT[c] = setTimeout(() => load(c), 150); };
+  const nudge = c => { if (!REMOTE.has(c) || !uid || (C.live && live.has(c))) return; clearTimeout(nudgeT[c]); nudgeT[c] = setTimeout(() => load(c), 150); };
   async function load(c) {
     const s0 = wseq[c] || 0; lastLoad[c] = Date.now();
     const { data, error } = await sb.from("bs_docs").select("id,data").eq("coll", c);
@@ -103,9 +123,11 @@
     if (!uid || chans.has(c)) return;
     if (c === "feed") { emit(c); return; }
     if (!REMOTE.has(c)) return;
-    const ch = sb.channel("bs-" + c).on("postgres_changes", { event: "*", schema: "public", table: "bs_docs", filter: "coll=eq." + c }, p => {
+    const ch = sb.channel("bs-" + c, C.live ? { config: { private: true } } : undefined).on("postgres_changes", { event: "*", schema: "public", table: "bs_docs", filter: "coll=eq." + c }, p => {
       const o = cache.get(c) || {}; const r = p.new && p.new.id ? p.new : null;
       if (p.eventType === "DELETE") delete o[(p.old || {}).id]; else if (r) o[r.id] = r.data;
+      // host servers: the owner may just have let this device in, which makes more rows readable
+      if (C.live && c === "msgs" && r && r.id !== uid && (window.BUDDY_OWNERS || new Set()).has(r.id)) { for (const x of subs.keys()) if (REMOTE.has(x)) { clearTimeout(nudgeT[x]); nudgeT[x] = setTimeout(() => load(x), 400); } if (!roomUp) joinRoom(); }
       cache.set(c, o); emit(c);
     }).subscribe(s => { if (s === "SUBSCRIBED") { live.add(c); status.state = "on"; load(c); } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT" || s === "CLOSED") live.delete(c); });
     chans.set(c, ch);
@@ -114,6 +136,7 @@
     setInterval(() => { if (Date.now() - (lastLoad[c] || 0) >= (live.has(c) ? 120000 : 15000) - 500) load(c); }, 15000);
   }
   function joinRoom() {
+    if (gate === "wait" || gate === "denied") return; // the server would refuse; checkGate joins once PRIME lets us in
     if (roomCh) { try { sb.removeChannel(roomCh); } catch (e) {} }
     roomUp = false;
     // private channel: the server only lets signed-in devices PRIME hasn't denied join, listen or send (supabase/private-room.sql)
@@ -186,7 +209,8 @@
   window.BUDDY_DESKTOP = {
     get server() { return "supabase"; }, get id() { return uid || "--"; }, status,
     setServer() {},
-    get edition() { return window.BUDDY_EDITION === "friend" ? "LITE" : "PRIME"; },
+    get gate() { return gate; },
+    get edition() { return window.BUDDY_EDITION === "friend" ? "LITE" : window.BUDDY_EDITION === "host" ? "ALPHA" : "PRIME"; },
     get isOwner() { return window.BUDDY_EDITION !== "friend" && !!uid && (owner === uid || (window.BUDDY_OWNERS || new Set()).has(uid)); },
     get isDefender() { return !!uid && (window.BUDDY_DEFENDERS || new Map()).has(uid); },
     // LITE never offers this; the server checks the key against its stored hash either way
